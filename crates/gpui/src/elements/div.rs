@@ -655,7 +655,19 @@ impl Interactivity {
                 constructor(value.downcast_ref().unwrap(), offset, window, cx).into()
             }),
             external_payload: None,
+            external_at_once: false,
         });
+    }
+
+    /// Hands a drag started by this element to the platform as soon as it starts, rather than
+    /// when the pointer leaves the window. Drops back into the app still receive the original
+    /// drag. Must be called after [`Self::external_drag_payload`].
+    pub fn external_drag_at_once(&mut self) {
+        let Some(drag_listener) = self.drag_listener.as_mut() else {
+            debug_assert!(false, "external_drag_at_once must be called after on_drag");
+            return;
+        };
+        drag_listener.external_at_once = true;
     }
 
     /// Registers a callback resolving a payload to offer the platform if a drag started by this
@@ -1695,6 +1707,15 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// The fluent API equivalent to [`Interactivity::external_drag_at_once`].
+    fn external_drag_at_once(mut self) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().external_drag_at_once();
+        self
+    }
+
     /// Bind the given callback on the hover start and end events of this element. Note that the boolean
     /// passed to the callback is true when the hover starts and false when it ends.
     /// Transitions caused by layout changes under a stationary mouse also invoke the callback.
@@ -1813,6 +1834,7 @@ pub(crate) struct DragListener {
     value: Arc<dyn Any>,
     render: Box<dyn Fn(&dyn Any, Point<Pixels>, &mut Window, &mut App) -> AnyView + 'static>,
     external_payload: Option<ExternalDragPayloadResolver>,
+    external_at_once: bool,
 }
 
 type ExternalDragPayloadResolver =
@@ -3114,6 +3136,7 @@ impl Interactivity {
                                 cursor_offset,
                                 cursor_style: drag_cursor_style,
                                 external_payload_source,
+                                external_at_once: listener.external_at_once,
                             });
                             pending_mouse_down.take();
                             window.refresh();
