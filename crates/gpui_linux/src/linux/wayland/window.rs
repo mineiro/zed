@@ -1570,8 +1570,15 @@ impl WaylandWindowStatePtr {
         }
 
         let state = self.state.borrow_mut();
-        if let Some(viewport) = &state.viewport {
-            viewport.set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
+        // A layer surface anchored to opposite edges starts at size 0, for the compositor to choose.
+        // The scale can arrive before the configure with that size, and an empty destination is a
+        // protocol error. The configure's resize sets it.
+        let (width, height) = (f32::from(size.width) as i32, f32::from(size.height) as i32);
+        if let Some(viewport) = &state.viewport
+            && width > 0
+            && height > 0
+        {
+            viewport.set_destination(width, height);
         }
         update_window(state);
     }
