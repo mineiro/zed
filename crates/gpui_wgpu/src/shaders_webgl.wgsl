@@ -284,3 +284,30 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
         read_corners(&cursor),
     );
 }
+
+fn read_mesh_corner(cursor: ptr<function, InstanceCursor>) -> MeshCorner {
+    return MeshCorner(
+        read_vec2_f32(cursor),
+        read_vec2_f32(cursor),
+        read_vec2_f32(cursor),
+        read_vec2_f32(cursor),
+        read_f32(cursor),
+        read_f32(cursor),
+    );
+}
+
+fn load_mesh_cell(instance_id: u32) -> MeshCell {
+    var cursor = instance_cursor(instance_id * 58u);
+    return MeshCell(
+        read_atlas_tile(&cursor),
+        read_bounds(&cursor),
+        read_vec2_f32(&cursor),
+        read_vec2_f32(&cursor),
+        read_f32(&cursor),
+        read_word(&cursor),
+        read_mesh_corner(&cursor),
+        read_mesh_corner(&cursor),
+        read_mesh_corner(&cursor),
+        read_mesh_corner(&cursor),
+    );
+}

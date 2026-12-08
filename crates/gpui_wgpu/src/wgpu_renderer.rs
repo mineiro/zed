@@ -131,6 +131,7 @@ struct WgpuPipelines {
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
     poly_sprites: wgpu::RenderPipeline,
+    meshes: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
@@ -168,6 +169,7 @@ struct InstanceBindings {
     monochrome_sprites: InstanceBinding,
     subpixel_sprites: InstanceBinding,
     polychrome_sprites: InstanceBinding,
+    meshes: InstanceBinding,
 }
 
 struct WgpuBindGroupLayouts {
@@ -969,6 +971,19 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
+        let meshes = create_pipeline(
+            "meshes",
+            "vs_mesh",
+            "fs_mesh",
+            &layouts.globals,
+            &layouts.instances,
+            Some(&layouts.texture),
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(color_target.clone())],
+            false,
+            &shader_module,
+        );
+
         let surfaces = create_pipeline(
             "surfaces",
             "vs_surface",
@@ -991,6 +1006,7 @@ impl WgpuRendererCore {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            meshes,
             surfaces,
             premultiplied_alpha,
         }
@@ -1457,6 +1473,7 @@ impl WgpuRendererCore {
             let viewport_height = size.height.0 as f32;
             let mut quad_cursor: u32 = 0;
             let mut path_tile_cursor = 0;
+            let mut mesh_cell_cursor = 0;
             for batch in scene.batches() {
                 // Quad shaders assign each quad its own depth.
                 // In every other batch type, the depth is fixed to the position of the quad cursor.
@@ -1542,6 +1559,20 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
+                    PrimitiveBatch::Meshes { texture_id, range } => {
+                        let cells_start = mesh_cell_cursor;
+                        mesh_cell_cursor += scene.meshes[range]
+                            .iter()
+                            .map(|mesh| mesh.cells.len())
+                            .sum::<usize>();
+                        self.draw_sprites(
+                            &instance_bindings.meshes,
+                            texture_id,
+                            &self.resources().pipelines.meshes,
+                            instance_range(cells_start..mesh_cell_cursor),
+                            &mut pass,
+                        )?;
+                    }
                     // Surfaces are macOS-only for video playback and are not
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
@@ -1598,6 +1629,11 @@ impl WgpuRendererCore {
         scene: &Scene,
         instance_offset: &mut u64,
     ) -> Result<InstanceBindings> {
+        let mesh_cells = scene
+            .meshes
+            .iter()
+            .flat_map(|mesh| mesh.cells.iter().copied())
+            .collect::<Vec<_>>();
         Ok(InstanceBindings {
             quads: self.write_instance_binding(
                 "quads_bind_group",
@@ -1629,6 +1665,11 @@ impl WgpuRendererCore {
                 "polychrome_sprites_bind_group",
                 instance_offset,
                 &scene.polychrome_sprites,
+            )?,
+            meshes: self.write_instance_binding(
+                "meshes_bind_group",
+                instance_offset,
+                &mesh_cells,
             )?,
         })
     }
@@ -1663,7 +1704,8 @@ impl WgpuRendererCore {
             let texture_id = match batch {
                 PrimitiveBatch::MonochromeSprites { texture_id, .. }
                 | PrimitiveBatch::SubpixelSprites { texture_id, .. }
-                | PrimitiveBatch::PolychromeSprites { texture_id, .. } => texture_id,
+                | PrimitiveBatch::PolychromeSprites { texture_id, .. }
+                | PrimitiveBatch::Meshes { texture_id, .. } => texture_id,
                 _ => continue,
             };
             if !texture_ids.contains(&texture_id) {
@@ -2778,6 +2820,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
         assert_eq!(std::mem::size_of::<PolychromeSprite>(), 24 * 4);
+        assert_eq!(std::mem::size_of::<gpui::MeshCell>(), 58 * 4);
     }
 
     #[test]

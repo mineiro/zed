@@ -439,6 +439,8 @@ impl DirectXRenderer {
                 }
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
                 // Native views are only composited on macOS.
+                // Meshes are only drawn by the WGPU renderer.
+                PrimitiveBatch::Meshes { .. } => Ok(()),
                 PrimitiveBatch::NativeViews(_) => Ok(()),
             }
             .with_context(|| {

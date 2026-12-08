@@ -1460,6 +1460,96 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     return blend_color(color, input.opacity * saturate(0.5 - distance));
 }
 
+// --- meshes --- //
+
+struct MeshCorner {
+    position: vec2<f32>,
+    uv: vec2<f32>,
+    over_rg: vec2<f32>,
+    over_ba: vec2<f32>,
+    light: f32,
+    pad: f32,
+}
+
+struct MeshCell {
+    tile: AtlasTile,
+    content_mask: Bounds,
+    silhouette_rg: vec2<f32>,
+    silhouette_ba: vec2<f32>,
+    opacity: f32,
+    flags: u32,
+    top_left: MeshCorner,
+    top_right: MeshCorner,
+    bottom_left: MeshCorner,
+    bottom_right: MeshCorner,
+}
+
+const MESH_SILHOUETTE: u32 = 1u;
+const MESH_SOFT_EDGES: u32 = 2u;
+
+struct MeshVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) over: vec4<f32>,
+    @location(2) light: f32,
+    @location(3) @interpolate(flat) tile: vec4<f32>,
+    @location(4) @interpolate(flat) mask: vec4<f32>,
+    @location(5) @interpolate(flat) silhouette: vec4<f32>,
+    @location(6) @interpolate(flat) opacity: f32,
+    @location(7) @interpolate(flat) flags: u32,
+}
+
+@vertex
+fn vs_mesh(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) instance_id: u32) -> MeshVarying {
+    let cell = load_mesh_cell(instance_id);
+    var corner = cell.top_left;
+    if (vertex_id == 1u) {
+        corner = cell.top_right;
+    } else if (vertex_id == 2u) {
+        corner = cell.bottom_left;
+    } else if (vertex_id == 3u) {
+        corner = cell.bottom_right;
+    }
+
+    var out = MeshVarying();
+    out.position = to_device_position_impl(corner.position);
+    out.uv = corner.uv;
+    out.over = vec4<f32>(corner.over_rg, corner.over_ba);
+    out.light = corner.light;
+    out.tile = vec4<f32>(vec2<f32>(cell.tile.bounds.origin), vec2<f32>(cell.tile.bounds.size));
+    out.mask = vec4<f32>(cell.content_mask.origin, cell.content_mask.origin + cell.content_mask.size);
+    out.silhouette = vec4<f32>(cell.silhouette_rg, cell.silhouette_ba);
+    out.opacity = cell.opacity;
+    out.flags = cell.flags;
+    return out;
+}
+
+@fragment
+fn fs_mesh(input: MeshVarying) -> @location(0) vec4<f32> {
+    // Half a texel in, so the tile's neighbors in the atlas stay out of it.
+    let texel = clamp(input.uv * input.tile.zw, vec2<f32>(0.5), max(input.tile.zw - 0.5, vec2<f32>(0.5)));
+    let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    var color = textureSample(t_sprite, s_sprite, (input.tile.xy + texel) / atlas_size);
+    let pixel = max(fwidth(input.uv), vec2<f32>(1e-6));
+
+    if (any(input.position.xy < input.mask.xy) || any(input.position.xy >= input.mask.zw)) {
+        return vec4<f32>(0.0);
+    }
+
+    var coverage = input.opacity;
+    if ((input.flags & MESH_SOFT_EDGES) != 0u) {
+        let edge = min(input.uv, 1.0 - input.uv) / pixel + 0.5;
+        coverage *= saturate(min(edge.x, edge.y));
+    }
+    if ((input.flags & MESH_SILHOUETTE) != 0u) {
+        return blend_color(vec4<f32>(input.silhouette.rgb, color.a * input.silhouette.a), coverage);
+    }
+    color = vec4<f32>(saturate(color.rgb * input.light), color.a);
+    let alpha = input.over.a + color.a * (1.0 - input.over.a);
+    let rgb = input.over.rgb * input.over.a + color.rgb * color.a * (1.0 - input.over.a);
+    return blend_color(vec4<f32>(rgb / max(alpha, 1e-6), alpha), coverage);
+}
+
 // --- surfaces --- //
 
 struct SurfaceParams {

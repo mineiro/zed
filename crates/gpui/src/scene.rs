@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
-    bounds_tree::BoundsTree,
+    NativeViewId, Path, PathTiles, Pixels, Point, Radians, Rgba, ScaledPixels, Size,
+    TimedTransformation, bounds_tree::BoundsTree,
 };
 use smallvec::SmallVec;
 use std::{
@@ -62,6 +62,7 @@ pub struct Scene {
     pub monochrome_sprites: Vec<MonochromeSprite>,
     pub subpixel_sprites: Vec<SubpixelSprite>,
     pub polychrome_sprites: Vec<PolychromeSprite>,
+    pub meshes: Vec<PaintedMesh>,
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
@@ -81,6 +82,7 @@ impl Scene {
         self.monochrome_sprites.clear();
         self.subpixel_sprites.clear();
         self.polychrome_sprites.clear();
+        self.meshes.clear();
         self.surfaces.clear();
         self.native_views.clear();
         self.animations.clear();
@@ -272,6 +274,10 @@ impl Scene {
             Primitive::PolychromeSprite(sprite) => self
                 .polychrome_sprites
                 .push(PolychromeSprite { order, ..sprite }),
+            Primitive::Mesh(mut mesh) => {
+                mesh.order = order;
+                self.meshes.push(mesh);
+            }
             Primitive::Surface(mut surface) => {
                 surface.order = order;
                 self.surfaces.push(surface);
@@ -319,6 +325,7 @@ impl Scene {
         sort_in_place(&mut self.polychrome_sprites, keys, |sprite| {
             (sprite.order, sprite.tile.texture_id.index)
         });
+        self.meshes.sort_by_key(|mesh| mesh.order);
         self.surfaces.sort_by_key(|surface| surface.order);
         self.native_views
             .sort_by_key(|native_view| native_view.order);
@@ -385,6 +392,8 @@ impl Scene {
             subpixel_sprites_iter: self.subpixel_sprites.iter().peekable(),
             polychrome_sprites_start: 0,
             polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
+            meshes_start: 0,
+            meshes_iter: self.meshes.iter().peekable(),
             surfaces_start: 0,
             surfaces_iter: self.surfaces.iter().peekable(),
             native_views_start: 0,
@@ -461,6 +470,7 @@ pub(crate) enum PrimitiveKind {
     MonochromeSprite,
     SubpixelSprite,
     PolychromeSprite,
+    Mesh,
     Surface,
     NativeView,
 }
@@ -498,6 +508,7 @@ pub enum Primitive {
     MonochromeSprite(MonochromeSprite),
     SubpixelSprite(SubpixelSprite),
     PolychromeSprite(PolychromeSprite),
+    Mesh(PaintedMesh),
     Surface(PaintSurface),
     NativeView(PaintNativeView),
 }
@@ -513,6 +524,7 @@ impl Primitive {
             Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
             Primitive::SubpixelSprite(_) => PrimitiveKind::SubpixelSprite,
             Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
+            Primitive::Mesh(_) => PrimitiveKind::Mesh,
             Primitive::Surface(_) => PrimitiveKind::Surface,
             Primitive::NativeView(_) => PrimitiveKind::NativeView,
         }
@@ -527,6 +539,7 @@ impl Primitive {
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::SubpixelSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
+            Primitive::Mesh(mesh) => &mesh.bounds,
             Primitive::Surface(surface) => &surface.bounds,
             Primitive::NativeView(native_view) => &native_view.bounds,
         }
@@ -555,6 +568,7 @@ impl Primitive {
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
+            Primitive::Mesh(mesh) => &mesh.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
             Primitive::NativeView(native_view) => &native_view.content_mask,
         }
@@ -583,6 +597,8 @@ struct BatchIterator<'a> {
     subpixel_sprites_iter: Peekable<slice::Iter<'a, SubpixelSprite>>,
     polychrome_sprites_start: usize,
     polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
+    meshes_start: usize,
+    meshes_iter: Peekable<slice::Iter<'a, PaintedMesh>>,
     surfaces_start: usize,
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
     native_views_start: usize,
@@ -618,6 +634,10 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.polychrome_sprites_iter.peek().map(|s| s.order),
                 PrimitiveKind::PolychromeSprite,
+            ),
+            (
+                self.meshes_iter.peek().map(|mesh| mesh.order),
+                PrimitiveKind::Mesh,
             ),
             (
                 self.surfaces_iter.peek().map(|s| s.order),
@@ -760,6 +780,27 @@ impl<'a> Iterator for BatchIterator<'a> {
                     range: sprites_start..sprites_end,
                 })
             }
+            PrimitiveKind::Mesh => {
+                let texture_id = self.meshes_iter.peek().unwrap().tile.texture_id;
+                let meshes_start = self.meshes_start;
+                let mut meshes_end = meshes_start + 1;
+                self.meshes_iter.next();
+                while self
+                    .meshes_iter
+                    .next_if(|mesh| {
+                        (mesh.order, batch_kind) < max_order_and_kind
+                            && mesh.tile.texture_id == texture_id
+                    })
+                    .is_some()
+                {
+                    meshes_end += 1;
+                }
+                self.meshes_start = meshes_end;
+                Some(PrimitiveBatch::Meshes {
+                    texture_id,
+                    range: meshes_start..meshes_end,
+                })
+            }
             PrimitiveKind::Surface => {
                 let surfaces_start = self.surfaces_start;
                 let mut surfaces_end = surfaces_start + 1;
@@ -821,6 +862,11 @@ pub enum PrimitiveBatch {
         texture_id: AtlasTextureId,
         range: Range<usize>,
     },
+    /// Only drawn by the WGPU renderer.
+    Meshes {
+        texture_id: AtlasTextureId,
+        range: Range<usize>,
+    },
     Surfaces(Range<usize>),
     NativeViews(Range<usize>),
 }
@@ -853,6 +899,9 @@ impl PrimitiveBatch {
                     range.len(),
                     texture_id.index
                 )
+            }
+            Self::Meshes { texture_id, range } => {
+                format!("meshes ({}) on atlas {}", range.len(), texture_id.index)
             }
             Self::Surfaces(range) => format!("surfaces ({})", range.len()),
             Self::NativeViews(range) => format!("native views ({})", range.len()),
@@ -1162,6 +1211,93 @@ impl From<PolychromeSprite> for Primitive {
     fn from(sprite: PolychromeSprite) -> Self {
         Primitive::PolychromeSprite(sprite)
     }
+}
+
+/// A point of a picture bent out of its rectangle, for
+/// [`Window::paint_image_mesh`](crate::Window::paint_image_mesh).
+#[derive(Clone, Copy, Debug)]
+pub struct MeshVertex {
+    /// Where the point is in the window.
+    pub position: Point<Pixels>,
+    /// Which part of the picture it shows: 0 to 1 across and down.
+    pub uv: Point<f32>,
+    /// How much light falls on it: 1 leaves the picture's color alone.
+    pub light: f32,
+    /// A color laid over the picture there, even where the picture is clear.
+    pub over: Rgba,
+}
+
+/// How [`Window::paint_image_mesh`](crate::Window::paint_image_mesh) paints.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshStyle {
+    /// The whole mesh's opacity.
+    pub opacity: f32,
+    /// Paint the picture's shape in this color instead of the picture: a
+    /// shadow, say.
+    pub silhouette: Option<Hsla>,
+    /// Antialias the picture's own edges. (Not where the mesh folds over.)
+    pub soft_edges: bool,
+}
+
+impl Default for MeshStyle {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            silhouette: None,
+            soft_edges: true,
+        }
+    }
+}
+
+/// A picture painted on a mesh of four-cornered cells.
+#[derive(Clone, Debug)]
+#[expect(missing_docs)]
+pub struct PaintedMesh {
+    pub order: DrawOrder,
+    pub bounds: Bounds<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+    pub tile: AtlasTile,
+    /// Drawn in this order.
+    pub cells: Rc<[MeshCell]>,
+}
+
+impl From<PaintedMesh> for Primitive {
+    fn from(mesh: PaintedMesh) -> Self {
+        Primitive::Mesh(mesh)
+    }
+}
+
+/// One cell of a [`PaintedMesh`], as the GPU reads it.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+#[expect(missing_docs)]
+pub struct MeshCell {
+    pub tile: AtlasTile,
+    pub content_mask: ContentMask<ScaledPixels>,
+    pub silhouette: [f32; 4],
+    pub opacity: f32,
+    pub flags: u32,
+    /// Top left, top right, bottom left and bottom right.
+    pub corners: [MeshCorner; 4],
+}
+
+impl MeshCell {
+    /// Set when the silhouette's color takes the place of the picture's.
+    pub const SILHOUETTE: u32 = 1;
+    /// Set when the picture's own edges are antialiased.
+    pub const SOFT_EDGES: u32 = 2;
+}
+
+/// One corner of a [`MeshCell`], as the GPU reads it.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+#[expect(missing_docs)]
+pub struct MeshCorner {
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+    pub over: [f32; 4],
+    pub light: f32,
+    pub pad: f32,
 }
 
 #[derive(Clone, Debug)]

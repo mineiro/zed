@@ -13,19 +13,19 @@ use crate::{
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
-    Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
-    MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
-    PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render,
-    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
-    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
-    SharedString, Size, SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style,
-    SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, Task,
-    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
-    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
-    WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, point,
-    prelude::*, px, rems, size, transparent_black,
+    Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, MeshCell, MeshCorner, MeshStyle,
+    MeshVertex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
+    MouseMoveEvent, MouseUpEvent, PaintedMesh, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
+    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, Rgba, SMOOTH_SVG_SCALE_FACTOR,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
+    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
+    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams,
+    WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -5675,6 +5675,105 @@ impl Window {
             corner_radii,
             tile: sub_tile,
             opacity,
+        });
+        Ok(())
+    }
+
+    /// Paints an image bent out of its rectangle: `cells` are quadrilaterals
+    /// of `vertices` (top left, top right, bottom left, bottom right), drawn
+    /// in order, so one that folds over another goes after it.
+    ///
+    /// The image's atlas tile is shared with [`Self::paint_image`], and is
+    /// released by [`Self::drop_image`]. Only the WGPU renderer (Linux and the
+    /// web) draws meshes; elsewhere this paints nothing.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_image_mesh(
+        &mut self,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        vertices: &[MeshVertex],
+        cells: &[[usize; 4]],
+        style: MeshStyle,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let mut min = point(f32::MAX, f32::MAX);
+        let mut max = point(f32::MIN, f32::MIN);
+        let corners = vertices
+            .iter()
+            .map(|vertex| {
+                let x = f32::from(vertex.position.x) * scale_factor;
+                let y = f32::from(vertex.position.y) * scale_factor;
+                min = point(min.x.min(x), min.y.min(y));
+                max = point(max.x.max(x), max.y.max(y));
+                MeshCorner {
+                    position: [x, y],
+                    uv: [vertex.uv.x, vertex.uv.y],
+                    over: [vertex.over.r, vertex.over.g, vertex.over.b, vertex.over.a],
+                    light: vertex.light,
+                    pad: 0.0,
+                }
+            })
+            .collect::<Vec<_>>();
+        if cells.is_empty() || !(min.x < max.x && min.y < max.y) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            cells.iter().flatten().all(|index| *index < corners.len()),
+            "a mesh cell names a vertex that isn't there"
+        );
+
+        let params = RenderImageParams {
+            image_id: data.id,
+            frame_index,
+        };
+        let tile = self
+            .sprite_atlas
+            .get_or_insert_with(params.into(), &mut || {
+                Ok(Some((
+                    data.size(frame_index),
+                    Cow::Borrowed(
+                        data.as_bytes(frame_index)
+                            .expect("It's the caller's job to pass a valid frame index"),
+                    ),
+                )))
+            })?
+            .expect("Callback above only returns Some");
+
+        let content_mask = self.snapped_content_mask();
+        let opacity = self.element_opacity() * style.opacity;
+        let mut flags = 0;
+        let mut silhouette = [0.0; 4];
+        if let Some(color) = style.silhouette {
+            let color = Rgba::from(color);
+            silhouette = [color.r, color.g, color.b, color.a];
+            flags |= MeshCell::SILHOUETTE;
+        }
+        if style.soft_edges {
+            flags |= MeshCell::SOFT_EDGES;
+        }
+        let cells = cells
+            .iter()
+            .map(|cell| MeshCell {
+                tile,
+                content_mask,
+                silhouette,
+                opacity,
+                flags,
+                corners: cell.map(|index| corners[index]),
+            })
+            .collect();
+        self.next_frame.scene.insert_primitive(PaintedMesh {
+            order: 0,
+            bounds: Bounds {
+                origin: point(ScaledPixels(min.x), ScaledPixels(min.y)),
+                size: size(ScaledPixels(max.x - min.x), ScaledPixels(max.y - min.y)),
+            },
+            content_mask,
+            tile,
+            cells,
         });
         Ok(())
     }
