@@ -592,6 +592,17 @@ pub(crate) enum PendingActivation {
 }
 
 impl WaylandClientState {
+    fn set_drag_icon_visible(&self, visible: bool) {
+        if let Some(icon) = self
+            .external_drag
+            .as_ref()
+            .and_then(|drag| drag.icon.as_ref())
+            && icon.can_hide()
+        {
+            icon.set_visible(visible);
+        }
+    }
+
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
         let Some(startup_activation_token) = self.startup_activation_token.take() else {
             return;
@@ -707,9 +718,13 @@ impl WaylandClientStatePtr {
         surface: &wl_surface::WlSurface,
         payload: &ExternalDragPayload,
         scale: i32,
+        window_size: Size<Pixels>,
     ) -> bool {
         let client = self.get_client();
         let mut state = client.borrow_mut();
+        let pointer_in_window = state
+            .mouse_location
+            .is_some_and(|position| Bounds::new(Point::default(), window_size).contains(&position));
 
         let Some(window) = get_window(&mut state, &surface.id()) else {
             return false;
@@ -736,22 +751,23 @@ impl WaylandClientStatePtr {
             source.offer(FILE_TRANSFER_MIME_TYPE.to_string());
         }
         source.set_actions(DndAction::Copy | DndAction::Move);
-        let icon = super::drag_icon::create(
+        let hides_icon = paths.hides_icon_in_source_window();
+        let icon = super::drag_icon::DragIcon::create(
             &state.globals,
             &state.globals.qh,
             paths.entries().len(),
             scale,
+            hides_icon,
         );
         data_device.start_drag(
             Some(&source),
             surface,
-            icon.as_ref().map(|(icon, _)| &icon.surface),
+            icon.as_ref().map(|icon| &icon.surface),
             serial.as_raw(),
         );
-        let icon = icon.map(|(icon, buffer)| {
-            buffer.attach(&icon.surface);
-            icon
-        });
+        if let Some(icon) = &icon {
+            icon.set_visible(!(hides_icon && pointer_in_window));
+        }
 
         state.external_drag = Some(ExternalDrag {
             source,
@@ -3003,6 +3019,10 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 return;
                             };
                             let mut state = client.borrow_mut();
+                            let in_source_window = state
+                                .external_drag
+                                .as_ref()
+                                .is_some_and(|drag| drag.window.ptr_eq(&drag_window));
                             let input = state.drag.complete_uri_read(
                                 uri_read_generation,
                                 data_offer,
@@ -3011,6 +3031,10 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 gpui::ExternalPaths(paths),
                             );
 
+                            // The source window draws its own view of the drag from here on.
+                            if in_source_window && input.is_some() {
+                                state.set_drag_icon_visible(false);
+                            }
                             drop(state);
                             if let Some((drag_window, input)) = input {
                                 drag_window.handle_input(input);
@@ -3032,6 +3056,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
             }
             wl_data_device::Event::Leave => {
                 let input = state.drag.handle_leave();
+                state.set_drag_icon_visible(true);
                 drop(state);
                 if let Some((drag_window, input)) = input {
                     drag_window.handle_input(input);
@@ -3039,6 +3064,14 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
             }
             wl_data_device::Event::Drop => {
                 let input = state.drag.handle_drop();
+                // Dropped here, it must not show again on the leave that may follow.
+                if let Some(icon) = state
+                    .external_drag
+                    .as_mut()
+                    .and_then(|drag| drag.icon.take())
+                {
+                    icon.destroy();
+                }
                 drop(state);
                 if let Some((drag_window, input)) = input {
                     drag_window.handle_input(input);

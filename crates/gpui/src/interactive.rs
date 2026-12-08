@@ -732,17 +732,35 @@ pub enum ExternalDragPayload {
 /// Paths handed to the platform for a native file drag. Directory metadata is
 /// provided by the caller to avoid querying it when the platform drag starts.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
-pub struct FileDragPaths(SmallVec<[(PathBuf, bool); 2]>);
+pub struct FileDragPaths {
+    entries: SmallVec<[(PathBuf, bool); 2]>,
+    hides_icon_in_source_window: bool,
+}
 
 impl FileDragPaths {
     /// Creates a native file-drag payload from paths paired with whether each path is a directory.
     pub fn new(entries: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
-        Self(entries.into_iter().collect())
+        Self {
+            entries: entries.into_iter().collect(),
+            hides_icon_in_source_window: false,
+        }
     }
 
     /// The dragged paths, each paired with whether it is a directory.
     pub fn entries(&self) -> &[(PathBuf, bool)] {
-        &self.0
+        &self.entries
+    }
+
+    /// Hides the platform's icon while the pointer is over the window the drag started in, for
+    /// apps whose own drag view is drawn there. Only supported on Wayland.
+    pub fn hide_icon_in_source_window(mut self) -> Self {
+        self.hides_icon_in_source_window = true;
+        self
+    }
+
+    /// Whether the platform's icon is hidden over the window the drag started in.
+    pub fn hides_icon_in_source_window(&self) -> bool {
+        self.hides_icon_in_source_window
     }
 }
 

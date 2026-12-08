@@ -2166,7 +2166,7 @@ impl PlatformWindow for WaylandWindow {
         let state = self.borrow();
         state
             .client
-            .start_external_drag(&state.surface, payload, scale)
+            .start_external_drag(&state.surface, payload, scale, state.bounds.size)
     }
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {

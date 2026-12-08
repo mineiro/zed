@@ -25,27 +25,67 @@ const INK: [f32; 3] = [0.227, 0.220, 0.200];
 pub(crate) struct DragIcon {
     pub surface: wl_surface::WlSurface,
     buffer: wl_buffer::WlBuffer,
+    // A transparent pixel: not every compositor maps a drag icon again after a null buffer.
+    blank: Option<wl_buffer::WlBuffer>,
+    scale: i32,
 }
 
 impl DragIcon {
+    pub fn create(
+        globals: &Globals,
+        qh: &QueueHandle<WaylandClientStatePtr>,
+        count: usize,
+        scale: i32,
+        can_hide: bool,
+    ) -> Option<Self> {
+        let scale = scale.max(1);
+        let (width, height, pixels) = draw(count, scale);
+        let buffer = create_buffer(globals, qh, width, height, &pixels)?;
+        let blank = can_hide
+            .then(|| create_buffer(globals, qh, 1, 1, &[0; 4]))
+            .flatten();
+        Some(Self {
+            surface: globals.compositor.create_surface(qh, ()),
+            buffer,
+            blank,
+            scale,
+        })
+    }
+
+    pub fn can_hide(&self) -> bool {
+        self.blank.is_some()
+    }
+
+    // A buffer can only be attached once `start_drag` has given the surface its role.
+    pub fn set_visible(&self, visible: bool) {
+        let (buffer, scale) = match &self.blank {
+            Some(blank) if !visible => (blank, 1),
+            _ => (&self.buffer, self.scale),
+        };
+        self.surface.set_buffer_scale(scale);
+        self.surface.attach(Some(buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.surface.commit();
+    }
+
     pub fn destroy(self) {
         self.surface.destroy();
         self.buffer.destroy();
+        if let Some(blank) = self.blank {
+            blank.destroy();
+        }
     }
 }
 
-// The buffer can only be attached once `start_drag` has given the surface its role.
-pub(crate) fn create(
+fn create_buffer(
     globals: &Globals,
     qh: &QueueHandle<WaylandClientStatePtr>,
-    count: usize,
-    scale: i32,
-) -> Option<(DragIcon, IconBuffer)> {
-    let scale = scale.max(1);
-    let (width, height, pixels) = draw(count, scale);
-    let fd = memfd()?;
-    let mut file = File::from(fd);
-    file.write_all(&pixels).ok()?;
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Option<wl_buffer::WlBuffer> {
+    let mut file = File::from(memfd()?);
+    file.write_all(pixels).ok()?;
     let pool = globals
         .shm
         .create_pool(file.as_fd(), pixels.len() as i32, qh, ());
@@ -59,28 +99,7 @@ pub(crate) fn create(
         (),
     );
     pool.destroy();
-    let surface = globals.compositor.create_surface(qh, ());
-    Some((
-        DragIcon {
-            surface,
-            buffer: buffer.clone(),
-        },
-        IconBuffer { buffer, scale },
-    ))
-}
-
-pub(crate) struct IconBuffer {
-    buffer: wl_buffer::WlBuffer,
-    scale: i32,
-}
-
-impl IconBuffer {
-    pub fn attach(self, surface: &wl_surface::WlSurface) {
-        surface.set_buffer_scale(self.scale);
-        surface.attach(Some(&self.buffer), 0, 0);
-        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        surface.commit();
-    }
+    Some(buffer)
 }
 
 fn memfd() -> Option<OwnedFd> {
