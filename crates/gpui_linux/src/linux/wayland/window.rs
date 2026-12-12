@@ -28,6 +28,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::{self};
 use wayland_protocols::{
     wp::fractional_scale::v1::client::wp_fractional_scale_v1,
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
+    xdg::foreign::zv2::client::zxdg_imported_v2::ZxdgImportedV2,
 };
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
@@ -267,6 +268,18 @@ impl WaylandSurfaceState {
             toplevel.set_parent(xdg_parent.as_ref());
         }
 
+        // Another client's toplevel, exported to us by its handle: held for as long as this
+        // window lives, so the compositor keeps the relationship.
+        let imported = params
+            .exported_parent
+            .as_ref()
+            .zip(globals.importer.as_ref())
+            .map(|(handle, importer)| {
+                let imported = importer.import_toplevel(handle.clone(), &globals.qh, ());
+                imported.set_parent_of(surface);
+                imported
+            });
+
         let dialog = if params.kind == WindowKind::Dialog {
             let dialog = globals.dialog.as_ref().map(|dialog| {
                 let xdg_dialog = dialog.get_xdg_dialog(&toplevel, &globals.qh, ());
@@ -300,6 +313,7 @@ impl WaylandSurfaceState {
             toplevel,
             decoration,
             dialog,
+            imported,
         }))
     }
 }
@@ -309,6 +323,7 @@ pub struct WaylandXdgSurfaceState {
     toplevel: xdg_toplevel::XdgToplevel,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     dialog: Option<XdgDialogV1>,
+    imported: Option<ZxdgImportedV2>,
 }
 
 pub struct WaylandLayerSurfaceState {
@@ -532,10 +547,14 @@ impl WaylandSurfaceState {
                 toplevel,
                 decoration: _decoration,
                 dialog,
+                imported,
             }) => {
                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
                 if let Some(dialog) = dialog {
                     dialog.destroy();
+                }
+                if let Some(imported) = imported {
+                    imported.destroy();
                 }
 
                 // The role object (toplevel) must always be destroyed before the xdg_surface.

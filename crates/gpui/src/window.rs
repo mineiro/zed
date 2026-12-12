@@ -1661,6 +1661,7 @@ impl Window {
             display_id,
             window_background,
             app_id,
+            exported_parent,
             window_min_size,
             window_decorations,
             #[cfg_attr(
@@ -1712,6 +1713,7 @@ impl Window {
                 display_id,
                 window_min_size,
                 app_id: app_id.clone(),
+                exported_parent,
                 icon,
                 #[cfg(target_os = "macos")]
                 tabbing_identifier,

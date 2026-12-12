@@ -2767,6 +2767,11 @@ pub struct WindowOptions {
     /// Application identifier of the window. Can by used by desktop environments to group applications together.
     pub app_id: Option<String>,
 
+    /// A toplevel another client exported with xdg-foreign (Wayland only), to
+    /// open this window as its child, for as long as both exist. A dialog
+    /// with one is modal to that window.
+    pub exported_parent: Option<String>,
+
     /// Window minimum size
     pub window_min_size: Option<Size<Pixels>>,
 
@@ -2843,6 +2848,9 @@ pub struct WindowParams {
     #[cfg_attr(feature = "wayland", allow(dead_code))]
     pub app_id: Option<String>,
 
+    #[cfg_attr(not(feature = "wayland"), allow(dead_code))]
+    pub exported_parent: Option<String>,
+
     pub window_min_size: Option<Size<Pixels>>,
 
     #[cfg(target_os = "macos")]
@@ -2911,6 +2919,7 @@ impl Default for WindowOptions {
             window_background: WindowBackgroundAppearance::default(),
             icon: None,
             app_id: None,
+            exported_parent: None,
             window_min_size: None,
             window_decorations: None,
             tabbing_identifier: None,
